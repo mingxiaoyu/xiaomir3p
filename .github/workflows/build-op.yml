@@ -102,7 +102,14 @@ jobs:
         
     - name: Cancelling
       if: steps.checkout.outputs.status == 'cancel'
-      uses: andymckay/cancel-action@0.5
+      uses: actions/github-script@v8
+      with:
+        script: |
+          await github.rest.actions.cancelWorkflowRun({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            run_id: context.runId,
+          })
       
     - name: Generate Variables
       id: env
@@ -210,13 +217,41 @@ jobs:
 
     - name: Delete Old Toolchain Assets
       if: steps.hash.outputs.REBUILD_TOOLCHAIN == 'true'
-      uses: mknejp/delete-release-assets@v1
+      uses: actions/github-script@v8
+      env:
+        TOOLCHAIN_TAG: ${{ env.TOOLCHAIN_TAG }}
       with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        tag: ${{ env.TOOLCHAIN_TAG }}
-        assets: "toolchain.*"
-        fail-if-no-assets: false
-        fail-if-no-release: false
+        script: |
+          const tag = process.env.TOOLCHAIN_TAG;
+          try {
+            const { data: release } = await github.rest.repos.getReleaseByTag({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag,
+            });
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: release.id,
+              per_page: 100,
+            });
+            for (const asset of assets) {
+              if (asset.name.startsWith('toolchain.')) {
+                core.info(`Deleting asset: ${asset.name}`);
+                await github.rest.repos.deleteReleaseAsset({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  asset_id: asset.id,
+                });
+              }
+            }
+          } catch (error) {
+            if (error.status === 404) {
+              core.info(`Release ${tag} not found, skipping asset deletion`);
+            } else {
+              throw error;
+            }
+          }
 
     - name: Upload Toolchain Image To Release
       if: steps.hash.outputs.REBUILD_TOOLCHAIN == 'true'
